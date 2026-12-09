@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DicomHub 影像浏览</title>
+  <link rel="stylesheet" href="./style.css">
+  <!--
+    Cornerstone3D 已本地静态化：vendor/ 下是 esbuild 打好的 ESM bundle，
+    不再依赖任何 CDN，可在离线 / 内网环境部署。
+    tools bundle 把 core 标记为 external，通过下面的 importmap 复用同一份 core 实例。
+  -->
+  <script type="importmap">
+    {
+      "imports": {
+        "@cornerstonejs/core": "./vendor/cornerstone-core.js",
+        "@cornerstonejs/tools": "./vendor/cornerstone-tools.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>DicomHub</h1>
+    <span class="subtitle">DICOMweb 检索 · Cornerstone3D 查看器</span>
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="browse" role="tab">影像浏览</button>
+      <button type="button" class="tab" data-tab="worklist" role="tab">工作列表</button>
+      <button type="button" class="tab" data-tab="retrieve" role="tab">检索任务</button>
+      <button type="button" class="tab" data-tab="tag" role="tab">标签编辑</button>
+      <button type="button" class="tab" data-tab="batch" role="tab">批处理</button>
+      <button type="button" class="tab" data-tab="settings" role="tab">系统设置</button>
+      <button type="button" class="tab" data-tab="logs" role="tab">日志</button>
+    </nav>
+    <span id="status-line" class="status-line"></span>
+  </header>
+
+  <main id="browse-page" class="layout" data-tab="browse">
+    <aside class="sidebar">
+      <section class="panel">
+        <h2>上传 DICOM</h2>
+        <label id="upload-drop" class="upload-zone" for="upload-input">
+          <input id="upload-input" type="file" multiple accept=".dcm,application/dicom" hidden>
+          <span class="upload-title">点击选择或拖拽 .dcm 文件到此处</span>
+          <span class="upload-hint">支持多选；入库会按服务端配置自动脱敏 / 转码</span>
+        </label>
+        <div id="upload-progress" class="upload-progress hidden">
+          <div class="upload-bar"><span id="upload-bar-fill"></span></div>
+          <p id="upload-summary" class="form-hint"></p>
+        </div>
+        <ul id="upload-list" class="upload-list"></ul>
+      </section>
+
+      <section class="panel">
+        <h2>检查检索</h2>
+        <form id="search-form" class="search-form">
+          <label>
+            患者姓名
+            <input id="filter-name" type="text" placeholder="支持 * 通配，如 ZHANG*">
+          </label>
+          <label>
+            患者 ID
+            <input id="filter-id" type="text" placeholder="精确或通配">
+          </label>
+          <label>
+            检查日期
+            <input id="filter-date" type="text" placeholder="20260101 或 20260101-20261231">
+          </label>
+          <label>
+            模态
+            <input id="filter-modality" type="text" placeholder="CT / MR / CR">
+          </label>
+          <button type="submit" class="primary">查询</button>
+        </form>
+        <div id="study-list" class="result-list">
+          <p class="empty">加载中…</p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>序列 <span id="series-hint" class="panel-hint"></span></h2>
+        <div id="series-list" class="result-list"></div>
+      </section>
+
+      <section class="panel">
+        <h2>发送影像</h2>
+        <p class="form-hint">把当前检查或序列以 C-STORE 推送到目标 PACS。</p>
+        <label class="send-field">
+          目标 PACS
+          <select id="send-source"></select>
+        </label>
+        <div class="send-actions">
+          <button type="button" id="send-study" disabled>发送检查</button>
+          <button type="button" id="send-series" disabled>发送序列</button>
+        </div>
+        <p id="send-hint" class="form-hint"></p>
+      </section>
+    </aside>
+
+    <section class="viewer">
+      <div class="toolbar">
+        <button type="button" data-tool="WindowLevel" class="tool active" title="左键拖动调节窗宽窗位">窗宽窗位</button>
+        <button type="button" data-tool="Pan" class="tool" title="左键拖动平移（中键始终可平移）">平移</button>
+        <button type="button" data-tool="Zoom" class="tool" title="左键拖动缩放（右键始终可缩放）">缩放</button>
+        <span class="divider"></span>
+        <button type="button" id="prev-btn" class="tool">上一张</button>
+        <button type="button" id="next-btn" class="tool">下一张</button>
+        <button type="button" id="reset-btn" class="tool">重置</button>
+        <button type="button" id="download-btn" class="tool" title="把当前序列的原始 DICOM 打包为 ZIP 下载">下载原始影像</button>
+        <span class="divider"></span>
+        <span class="readout">窗宽/窗位 <b id="ww-value">--</b> / <b id="wc-value">--</b></span>
+        <span class="readout">缩放 <b id="zoom-value">--</b></span>
+        <span class="readout">层 <b id="slice-value">--</b></span>
+      </div>
+
+      <div class="viewport-wrap">
+        <div id="viewport" class="viewport"></div>
+        <div id="viewport-info" class="viewport-info">请从左侧选择序列</div>
+        <div id="loading" class="loading hidden">加载中…</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 工作列表页：本机检查登记 + 模态工作列表（MWL）查询。 -->
+  <main id="worklist-page" class="tools-page hidden" data-tab="worklist">
+    <aside class="tool-side">
+      <section class="panel">
+        <h2 id="worklist-form-title">检查登记</h2>
+        <form id="worklist-form" class="retrieve-form tool-form">
+          <input type="hidden" id="worklist-id">
+          <label>
+            患者 ID
+            <input id="worklist-patient-id" type="text" required>
+          </label>
+          <label>
+            患者姓名
+            <input id="worklist-patient-name" type="text" required>
+          </label>
+          <label>
+            性别
+            <select id="worklist-sex">
+              <option value="">未知</option>
+              <option value="M">男</option>
+              <option value="F">女</option>
+              <option value="O">其他</option>
+            </select>
+          </label>
+          <label>
+            出生日期
+            <input id="worklist-birth" type="date">
+          </label>
+          <label>
+            检查号
+            <input id="worklist-accession" type="text">
+          </label>
+          <label>
+            模态
+            <input id="worklist-modality" type="text" value="CT" required>
+          </label>
+          <label>
+            预约日期
+            <input id="worklist-date" type="date" required>
+          </label>
+          <label>
+            预约时间
+            <input id="worklist-time" type="time">
+          </label>
+          <label>
+            执行 AE
+            <input id="worklist-station" type="text" placeholder="留空表示任意设备">
+          </label>
+          <label>
+            检查描述
+            <input id="worklist-study-desc" type="text">
+          </label>
+          <label>
+            申请项目
+            <input id="worklist-procedure" type="text" placeholder="如 胸部平扫">
+          </label>
+          <label>
+            步骤描述
+            <input id="worklist-sps-desc" type="text">
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="primary" id="worklist-save">登记检查</button>
+            <button type="button" id="worklist-reset">清空</button>
+          </div>
+        </form>
+        <p id="worklist-hint" class="form-hint"></p>
+        <p class="form-hint">设备可用 AE <b id="worklist-ae">—</b> 查询本机工作列表。</p>
+      </section>
+    </aside>
+
+    <div class="worklist-content">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>工作列表 <span id="worklist-count" class="panel-hint"></span></h2>
+          <div class="worklist-filters">
+            <select id="worklist-status">
+              <option value="">全部状态</option>
+              <option value="SCHEDULED">已预约</option>
+              <option value="ARRIVED">已到达</option>
+              <option value="STARTED">检查中</option>
+              <option value="COMPLETED">已完成</option>
+              <option value="DISCONTINUED">已取消</option>
+            </select>
+            <button type="button" id="worklist-refresh">刷新</button>
+          </div>
+        </div>
+        <div id="worklist-list" class="job-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>查询对端工作列表</h2>
+        </div>
+        <form id="mwl-query-form" class="retrieve-form">
+          <label>
+            来源 PACS
+            <select id="mwl-source"></select>
+          </label>
+          <label>
+            日期
+            <input id="mwl-date" type="text" placeholder="20261209 或 20261201-20261231">
+          </label>
+          <label>
+            执行 AE
+            <input id="mwl-station" type="text">
+          </label>
+          <label>
+            模态
+            <input id="mwl-modality" type="text" placeholder="CT">
+          </label>
+          <label class="span-2">
+            患者 ID
+            <input id="mwl-patient-id" type="text">
+          </label>
+          <div class="form-actions span-2">
+            <button type="submit" class="primary">查询</button>
+          </div>
+        </form>
+        <p id="mwl-hint" class="form-hint"></p>
+        <div id="mwl-results" class="job-list">
+          <p class="empty">填写条件后查询</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- 检索任务页：提交 C-GET/C-MOVE 任务，并可先查询远端 PACS 再逐条推送。 -->
+  <main id="retrieve-page" class="retrieve-page hidden" data-tab="retrieve">
+    <div class="retrieve-side">
+      <section class="panel retrieve-form-panel">
+        <h2>新建检索任务</h2>
+        <form id="retrieve-form" class="retrieve-form">
+          <label class="span-2">
+            来源 PACS
+            <div class="field-row">
+              <select id="retrieve-source"></select>
+              <button type="button" id="retrieve-echo">检测连通性</button>
+            </div>
+          </label>
+          <label>
+            检索层级
+            <select id="retrieve-level">
+              <option value="PATIENT">PATIENT（按患者）</option>
+              <option value="STUDY" selected>STUDY（按检查）</option>
+              <option value="SERIES">SERIES（按序列）</option>
+              <option value="IMAGE">IMAGE（按实例）</option>
+            </select>
+          </label>
+          <label>
+            操作
+            <select id="retrieve-operation">
+              <option value="get" selected>C-GET 拉取到本机</option>
+              <option value="move">C-MOVE 推送到目标 AE</option>
+            </select>
+          </label>
+          <label data-keyword="PatientID">
+            患者 ID
+            <input id="retrieve-patient-id" type="text" placeholder="如 P001">
+          </label>
+          <!-- UID 较长，统一占满整行。 -->
+          <label class="span-2" data-keyword="StudyInstanceUID">
+            检查 UID
+            <input id="retrieve-study-uid" type="text" placeholder="1.2.840...">
+          </label>
+          <label class="span-2" data-keyword="SeriesInstanceUID">
+            序列 UID
+            <input id="retrieve-series-uid" type="text" placeholder="1.2.840...">
+          </label>
+          <label class="span-2" data-keyword="SOPInstanceUID">
+            实例 UID
+            <input id="retrieve-sop-uid" type="text" placeholder="1.2.840...">
+          </label>
+          <p id="retrieve-hint" class="form-hint span-2"></p>
+          <div class="form-actions span-2">
+            <button type="submit" class="primary">提交任务</button>
+            <button type="button" id="retrieve-query">查询远端</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel retrieve-remote-panel">
+        <div class="panel-head">
+          <h2>远端查询结果 <span id="remote-count" class="panel-hint"></span></h2>
+        </div>
+        <div id="remote-results" class="job-list">
+          <p class="empty">填写条件后点击“查询远端”</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel retrieve-list-panel">
+      <div class="panel-head">
+        <h2>任务列表 <span id="retrieve-count" class="panel-hint"></span></h2>
+        <button type="button" id="retrieve-refresh">刷新</button>
+      </div>
+      <div id="retrieve-list" class="job-list">
+        <p class="empty">加载中…</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 标签编辑页：按检查/序列/实例定位，支持行内修改、新增与删除。 -->
+  <main id="tag-page" class="tools-page hidden" data-tab="tag">
+    <aside class="tool-side">
+      <section class="panel">
+        <h2>选择实例</h2>
+        <form class="retrieve-form tool-form" onsubmit="return false">
+          <label class="span-2">
+            检查
+            <select id="tag-study"></select>
+          </label>
+          <label class="span-2">
+            序列
+            <select id="tag-series"></select>
+          </label>
+          <label class="span-2">
+            实例
+            <select id="tag-instance"></select>
+          </label>
+          <div class="form-actions span-2">
+            <button type="button" id="tag-load" class="primary">加载标签</button>
+          </div>
+        </form>
+        <p id="tag-hint" class="form-hint"></p>
+        <p class="form-hint">保存会直接覆盖原实例；SOP UID 与像素数据不可修改。</p>
+      </section>
+    </aside>
+
+    <section class="panel tag-panel">
+      <div class="panel-head">
+        <h2>DICOM 标签 <span id="tag-count" class="panel-hint"></span></h2>
+        <button type="button" id="tag-save" class="primary">保存修改</button>
+      </div>
+      <form id="tag-add-form" class="tag-add-form">
+        <input id="tag-add-tag" type="text" placeholder="标签，如 00100010">
+        <select id="tag-add-vr">
+          <option value="LO">LO</option>
+          <option value="SH">SH</option>
+          <option value="PN">PN</option>
+          <option value="CS">CS</option>
+          <option value="UI">UI</option>
+          <option value="DA">DA</option>
+          <option value="TM">TM</option>
+          <option value="DS">DS</option>
+          <option value="IS">IS</option>
+          <option value="US">US</option>
+          <option value="UL">UL</option>
+        </select>
+        <input id="tag-add-value" type="text" placeholder="值（多值用反斜杠分隔）">
+        <button type="submit">新增标签</button>
+      </form>
+      <div class="tag-table-wrap">
+        <table class="tag-table">
+          <thead>
+            <tr>
+              <th>标签</th>
+              <th>名称</th>
+              <th>VR</th>
+              <th>值</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="tag-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- 批处理页：转图、解压/压缩、匿名化、原始像素转 DICOM。 -->
+  <main id="batch-page" class="tools-page hidden" data-tab="batch">
+    <aside class="tool-side">
+      <section class="panel">
+        <h2>选择范围</h2>
+        <form class="retrieve-form tool-form" onsubmit="return false">
+          <label class="span-2">
+            检查
+            <select id="batch-study"></select>
+          </label>
+          <label class="span-2">
+            序列
+            <select id="batch-series"></select>
+          </label>
+        </form>
+        <p id="batch-hint" class="form-hint"></p>
+        <p class="form-hint">解压/压缩与匿名化会直接改写所选实例；转图结果以 ZIP 下载。</p>
+      </section>
+    </aside>
+
+    <div class="batch-content">
+      <section class="panel batch-card">
+        <h2>批量转图</h2>
+        <p class="form-hint">按当前窗宽窗位渲染每一帧，打包为 ZIP 下载。</p>
+        <label>
+          输出格式
+          <select id="batch-format">
+            <option value="png" selected>PNG（无损）</option>
+            <option value="jpeg">JPEG（有损，质量 90）</option>
+          </select>
+        </label>
+        <button type="button" id="batch-convert" class="primary">导出 ZIP</button>
+      </section>
+
+      <section class="panel batch-card">
+        <h2>解压 / 压缩</h2>
+        <p class="form-hint">解压为 Explicit VR LE，或无损压缩为 RLE / JPEG-LS / JPEG 2000。</p>
+        <label>
+          目标传输语法
+          <select id="batch-target">
+            <option value="explicit-vr-le" selected>解压为 Explicit VR LE</option>
+            <option value="rle">RLE 无损压缩</option>
+            <option value="jpeg-ls">JPEG-LS 无损压缩</option>
+            <option value="jpeg2000">JPEG 2000 无损压缩</option>
+          </select>
+        </label>
+        <button type="button" id="batch-transcode" class="primary">执行转码</button>
+      </section>
+
+      <section class="panel batch-card">
+        <h2>批量匿名化</h2>
+        <p class="form-hint">保留 PatientID 与 UID，清除身份相关字段和私有标签。</p>
+        <label>
+          姓名占位符
+          <input id="batch-anon-name" type="text" value="ANONYMOUS">
+        </label>
+        <button type="button" id="batch-anonymize" class="primary">执行匿名化</button>
+      </section>
+
+      <section class="panel batch-card batch-raw">
+        <h2>IMG / RAW 转 DCM</h2>
+        <p class="form-hint">上传无头像素文件，按参数封装为单帧或多帧 DICOM 并入库。</p>
+        <label class="span-2">
+          像素文件
+          <input id="batch-raw-file" type="file" accept=".img,.raw,.bin">
+        </label>
+        <label>
+          行数
+          <input id="batch-raw-rows" type="number" min="1" placeholder="512">
+        </label>
+        <label>
+          列数
+          <input id="batch-raw-cols" type="number" min="1" placeholder="512">
+        </label>
+        <label>
+          位深
+          <select id="batch-raw-bits">
+            <option value="16" selected>16 位</option>
+            <option value="8">8 位</option>
+          </select>
+        </label>
+        <label>
+          像素类型
+          <select id="batch-raw-rep">
+            <option value="0" selected>无符号</option>
+            <option value="1">有符号</option>
+          </select>
+        </label>
+        <label>
+          光度解释
+          <select id="batch-raw-photo">
+            <option value="MONOCHROME2" selected>MONOCHROME2</option>
+            <option value="MONOCHROME1">MONOCHROME1</option>
+            <option value="RGB">RGB（8 位三通道）</option>
+          </select>
+        </label>
+        <label>
+          字节序
+          <select id="batch-raw-endian">
+            <option value="little" selected>小端</option>
+            <option value="big">大端</option>
+          </select>
+        </label>
+        <label>
+          患者 ID
+          <input id="batch-raw-patient-id" type="text" placeholder="可选">
+        </label>
+        <label>
+          患者姓名
+          <input id="batch-raw-patient-name" type="text" placeholder="可选">
+        </label>
+        <label>
+          模态
+          <input id="batch-raw-modality" type="text" value="OT">
+        </label>
+        <label>
+          检查描述
+          <input id="batch-raw-study-desc" type="text" placeholder="可选">
+        </label>
+        <label class="span-2">
+          序列描述
+          <input id="batch-raw-series-desc" type="text" placeholder="可选">
+        </label>
+        <div class="form-actions span-2">
+          <button type="button" id="batch-raw-run" class="primary">转换并入库</button>
+        </div>
+      </section>
+
+      <section class="panel batch-card batch-result">
+        <h2>执行结果</h2>
+        <p id="batch-result" class="form-hint">尚未执行批处理。</p>
+      </section>
+    </div>
+  </main>
+
+  <!-- 系统设置页：本机 AE/端口与远程 PACS 目标，保存后写入 data/settings.json。 -->
+  <main id="settings-page" class="settings-page hidden" data-tab="settings">
+    <div class="settings-content">
+      <section class="panel settings-card">
+        <h2>本机 DICOM 服务</h2>
+        <p class="form-hint">
+          修改 AE Title 或端口会立即重启 DICOM 监听（all 模式下）；web 模式下保存后需重启服务。
+        </p>
+        <div class="retrieve-form">
+          <label>
+            AE Title
+            <input id="settings-ae-title" type="text" maxlength="16" placeholder="DICOMHUB">
+          </label>
+          <label>
+            DICOM 端口
+            <input id="settings-dicom-port" type="number" min="1" max="65535" placeholder="11112">
+          </label>
+          <label>
+            Web 端口
+            <input id="settings-web-port" type="text" disabled>
+          </label>
+          <label>
+            C-MOVE 目标 AE
+            <input id="settings-move-ae" type="text" disabled>
+          </label>
+        </div>
+      </section>
+
+      <section class="panel settings-card">
+        <div class="panel-head">
+          <h2>远程 PACS 目标</h2>
+          <button type="button" id="settings-add-destination">添加目标</button>
+        </div>
+        <p class="form-hint">
+          AE Title 用于检索页选择来源；地址可以是 IP 或主机名，端口为该 PACS 的 DICOM 端口。
+        </p>
+        <div id="settings-destinations" class="destination-list"></div>
+      </section>
+
+      <div class="settings-actions">
+        <button type="button" id="settings-save" class="primary">保存配置</button>
+        <span id="settings-hint" class="form-hint"></span>
+      </div>
+    </div>
+  </main>
+
+  <!-- 日志页：按日查看应用与 DICOM 通信日志，支持级别/关键字过滤。 -->
+  <main id="logs-page" class="logs-page hidden" data-tab="logs">
+    <div class="logs-toolbar">
+      <label>
+        日期
+        <select id="log-date"></select>
+      </label>
+      <label>
+        级别
+        <select id="log-level">
+          <option value="">全部</option>
+          <option value="INFO">INFO</option>
+          <option value="WARNING">WARNING</option>
+          <option value="ERROR">ERROR</option>
+        </select>
+      </label>
+      <label class="log-keyword">
+        关键字
+        <input id="log-keyword" type="text" placeholder="UID / AE Title / 错误信息">
+      </label>
+      <button type="button" id="log-refresh">刷新</button>
+      <label class="log-auto">
+        <input id="log-auto" type="checkbox" checked>
+        自动刷新
+      </label>
+      <span id="log-hint" class="form-hint"></span>
+    </div>
+    <pre id="log-view" class="log-view"></pre>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.screenshots/
+.trae-html-share-packages/
+
+# 运行数据与本地配置
+data/
+*.sqlite3
+.env
+
+# 各平台系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
