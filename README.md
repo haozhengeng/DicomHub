@@ -91,6 +91,45 @@ dicomhub all --open
 
 访问 <http://127.0.0.1:8000/>，Web 界面中包含全部功能入口。
 
+### 方式三：Docker
+
+仓库自带 `Dockerfile`、`.dockerignore` 与 `docker-compose.yml`，镜像内已包含前端静态资源，无需额外挂载文件。
+
+```bash
+# 构建并后台启动
+docker compose up -d --build
+
+# 查看启动日志（含 Web 与 SCP 地址）
+docker compose logs -f dicomhub
+```
+
+访问 <http://127.0.0.1:8000/>。默认端口映射：
+
+| 宿主机 | 容器 | 用途 |
+| --- | --- | --- |
+| `8000` | `8000` | Web 页面与 API |
+| `11112` | `11112` | DICOM SCP（C-STORE / C-FIND / C-MOVE / C-GET / MWL） |
+
+不使用 Compose 时：
+
+```bash
+docker build -t dicomhub .
+docker run -d --name dicomhub \
+  -p 8000:8000 -p 11112:11112 \
+  -e DICOMHUB_DATA_DIR=/data \
+  -v dicomhub-data:/data \
+  dicomhub
+```
+
+容器约定：
+
+- 数据目录固定为 `/data`（即 `DICOMHUB_DATA_DIR`），请务必挂载卷；否则删除容器后影像、工作列表与设置都会丢失。
+- 镜像以 UID `10001` 的非 root 用户运行。若改用宿主机目录挂载（如 `./data:/data`），需先执行 `sudo chown -R 10001:10001 ./data`，否则容器无法写入。
+- 其余配置通过 `-e DICOMHUB_*` 注入，与本地部署一致；网页「系统设置」保存的内容仍写入 `/data/settings.json`。
+- **C-MOVE 需要远端 PACS 回连本机**，`11112` 必须映射到对端可访问的地址；宿主机位于 NAT 后时，Linux 可改用 `--network host`，或在路由器上做端口转发。
+- 容器内没有浏览器，不要追加 `--open`；日志可同时用 `docker logs dicomhub` 和 `/data/logs` 查看。
+- 修改代码后执行 `docker compose up -d --build` 重建镜像即可生效。
+
 ---
 
 ## 启动命令
@@ -276,6 +315,9 @@ DicomHub/
 │   └── ...
 ├── scripts/               # 三平台一键启动脚本
 ├── tests/                 # pytest 测试
+├── Dockerfile             # 容器镜像（Web + SCP）
+├── docker-compose.yml     # 单机部署编排
+├── .dockerignore
 ├── pyproject.toml
 └── README.md
 ```

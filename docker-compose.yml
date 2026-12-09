@@ -1,0 +1,22 @@
+# DicomHub 单机部署：Web 8000、DICOM SCP 11112，数据保存在命名卷中。
+services:
+  dicomhub:
+    build: .
+    image: dicomhub:latest
+    container_name: dicomhub
+    restart: unless-stopped
+    ports:
+      - "8000:8000"     # Web 页面与 API
+      - "11112:11112"   # DICOM SCP（C-STORE / C-FIND / C-MOVE / C-GET / MWL）
+    environment:
+      DICOMHUB_DATA_DIR: /data
+      DICOMHUB_AE_TITLE: DICOMHUB
+      # 接收影像默认脱敏；需要保留原始患者信息时改为 "0"。
+      DICOMHUB_DEID: "1"
+      # 日志按本地日期切分，默认使用北京时间。
+      TZ: Asia/Shanghai
+    volumes:
+      - dicomhub-data:/data
+
+volumes:
+  dicomhub-data:

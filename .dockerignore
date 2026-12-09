@@ -1,0 +1,25 @@
+# 版本控制与本地环境
+.git
+.gitignore
+.venv
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.screenshots/
+.trae-html-share-packages/
+
+# 运行数据与本地配置
+data/
+*.sqlite3
+.env
+*.log
+
+# 开发、测试与容器自身文件
+tests/
+scripts/
+build/
+dist/
+Dockerfile
+.dockerignore
+docker-compose.yml
